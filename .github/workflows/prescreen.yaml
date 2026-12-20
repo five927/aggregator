@@ -1,0 +1,74 @@
+name: Prescreen
+
+# Overseas pre-screen of the whole node pool (user decision 2026-12-20):
+# delay-test every node from the runner, publish prescreen.json into the
+# product gist; the local 19:28 Beijing refresh applies it as a quality
+# gate. 10:50 UTC = 18:50 Beijing, ahead of that refresh.
+on:
+  schedule:
+    - cron: "50 10 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: prescreen
+  cancel-in-progress: true
+
+jobs:
+  prescreen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Prepare Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps and mihomo
+        run: |
+          pip install pyyaml
+          python3 - <<'EOF'
+          import json, urllib.request
+          req = urllib.request.Request(
+              'https://api.github.com/repos/MetaCubeX/mihomo/releases/latest',
+              headers={'User-Agent': 'prescreen'})
+          rel = json.load(urllib.request.urlopen(req))
+          url = next(a['browser_download_url'] for a in rel['assets']
+                     if 'linux-amd64-compatible' in a['name'] and a['name'].endswith('.gz'))
+          print('mihomo asset:', url)
+          urllib.request.urlretrieve(url, 'mihomo.gz')
+          EOF
+          gunzip -f mihomo.gz
+          chmod +x mihomo
+          ./mihomo -v
+
+      - name: Build pool (gist + plain lists)
+        run: |
+          curl -sL "https://gist.githubusercontent.com/five927/3600d19eea11a131c7d779506626e080/raw/daye-clash.yaml" -o gist-latest.yaml
+          python3 prescreen/plainpool_actions.py
+          ls -la pool-combined.yaml
+
+      - name: Delay-test pool
+        run: python3 prescreen/prescreen.py
+
+      - name: Publish prescreen.json to product gist
+        env:
+          GH_TOKEN: ${{ secrets.PUSH_TOKEN }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          content = open('prescreen.json', encoding='utf-8').read()
+          body = json.dumps({'files': {'prescreen.json': {'content': content}}}).encode()
+          req = urllib.request.Request(
+              'https://api.github.com/gists/3600d19eea11a131c7d779506626e080',
+              data=body, method='PATCH',
+              headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                       'Accept': 'application/vnd.github+json',
+                       'User-Agent': 'prescreen'})
+          with urllib.request.urlopen(req) as r:
+              print('gist updated:', r.status)
+          EOF
